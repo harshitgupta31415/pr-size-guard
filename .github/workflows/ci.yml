@@ -17,3 +17,95 @@ jobs:
           node-version: 20
       - run: npm test
       - run: npm run check
+
+  action-inputs:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Derive thresholds from the actual PR payload
+        id: fixture
+        run: |
+          node --input-type=module <<'JS'
+          import { appendFileSync, readFileSync } from "node:fs";
+          const { pull_request: pr } = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, "utf8"));
+          if (!pr || !Number.isSafeInteger(pr.additions) || !Number.isSafeInteger(pr.deletions) ||
+              pr.additions < 0 || pr.deletions < 0) {
+            throw new Error("Missing valid PR additions/deletions");
+          }
+          const lines = pr.additions + pr.deletions;
+          if (!Number.isSafeInteger(lines)) throw new Error("Invalid changed-line count");
+          const eligible = lines >= 2;
+          appendFileSync(process.env.GITHUB_OUTPUT, [
+            `eligible=${eligible}`,
+            `lines=${lines}`,
+            `below=${Math.max(1, lines - 1)}`,
+            ""
+          ].join("\n"));
+          if (!eligible) console.log("PR too small for positive integer failure threshold; subprocess fixtures cover it.");
+          JS
+      - name: Pass at the soft boundary
+        if: steps.fixture.outputs.eligible == 'true'
+        id: pass
+        uses: ./
+        with:
+          soft-limit: ${{ steps.fixture.outputs.lines }}
+          hard-limit: ${{ steps.fixture.outputs.lines }}
+      - name: Warn at the hard boundary
+        if: steps.fixture.outputs.eligible == 'true'
+        id: warn
+        uses: ./
+        with:
+          soft-limit: ${{ steps.fixture.outputs.below }}
+          hard-limit: ${{ steps.fixture.outputs.lines }}
+      - name: Report oversized PR without failing
+        if: steps.fixture.outputs.eligible == 'true'
+        id: report
+        uses: ./
+        with:
+          soft-limit: ${{ steps.fixture.outputs.below }}
+          hard-limit: ${{ steps.fixture.outputs.below }}
+          fail-on-hard-limit: false
+      - name: Enforce oversized PR with failure
+        if: steps.fixture.outputs.eligible == 'true'
+        id: strict
+        continue-on-error: true
+        uses: ./
+        with:
+          soft-limit: ${{ steps.fixture.outputs.below }}
+          hard-limit: ${{ steps.fixture.outputs.below }}
+          fail-on-hard-limit: true
+      - name: Verify real action outcomes and outputs
+        if: always() && steps.fixture.outputs.eligible == 'true'
+        env:
+          EXPECTED_LINES: ${{ steps.fixture.outputs.lines }}
+          PASS_STATUS: ${{ steps.pass.outputs.status }}
+          PASS_LINES: ${{ steps.pass.outputs.changed-lines }}
+          PASS_OUTCOME: ${{ steps.pass.outcome }}
+          WARN_STATUS: ${{ steps.warn.outputs.status }}
+          WARN_LINES: ${{ steps.warn.outputs.changed-lines }}
+          WARN_OUTCOME: ${{ steps.warn.outcome }}
+          REPORT_STATUS: ${{ steps.report.outputs.status }}
+          REPORT_LINES: ${{ steps.report.outputs.changed-lines }}
+          REPORT_OUTCOME: ${{ steps.report.outcome }}
+          STRICT_STATUS: ${{ steps.strict.outputs.status }}
+          STRICT_LINES: ${{ steps.strict.outputs.changed-lines }}
+          STRICT_OUTCOME: ${{ steps.strict.outcome }}
+        run: |
+          node --input-type=module <<'JS'
+          import assert from "node:assert/strict";
+          for (const [name, status, outcome] of [
+            ["PASS", "pass", "success"],
+            ["WARN", "warn", "success"],
+            ["REPORT", "fail", "success"],
+            ["STRICT", "fail", "failure"],
+          ]) {
+            assert.equal(process.env[name + "_STATUS"], status, name + " status");
+            assert.equal(process.env[name + "_LINES"], process.env.EXPECTED_LINES, name + " lines");
+            assert.equal(process.env[name + "_OUTCOME"], outcome, name + " outcome");
+          }
+          console.log("Hosted input checks passed");
+          JS

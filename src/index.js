@@ -3,8 +3,10 @@ import process from "node:process";
 import { evaluatePullRequest, markdownSummary } from "./guard.js";
 
 function input(name, fallback) {
-  const environmentName = `INPUT_${name.replaceAll("-", "_").toUpperCase()}`;
-  return process.env[environmentName] || fallback;
+  // JavaScript actions receive uppercase input names with hyphens preserved.
+  const environmentName = `INPUT_${name.replaceAll(" ", "_").toUpperCase()}`;
+  const legacyName = environmentName.replaceAll("-", "_");
+  return (process.env[environmentName] ?? process.env[legacyName]) || fallback;
 }
 
 async function appendCommandFile(path, content) {
